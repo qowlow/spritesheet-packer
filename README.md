@@ -1,107 +1,106 @@
 # spritesheet-packer
 
-A command-line utility for game developers to pack folders of PNG/WEBP animation frames into optimized grid or shelf-packed sprite sheets with JSON manifests and ready-to-use Roblox Luau modules.
-
+[![CI](https://github.com/qowlow/spritesheet-packer/actions/workflows/ci.yml/badge.svg)](https://github.com/qowlow/spritesheet-packer/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/)
+
+A command-line sprite sheet packer and unpacker for game developers. Pack folders of PNG/WEBP frames—or convert animated GIFs directly—into optimized sprite sheets with frame deduplication, alpha trimming, and ready-to-use exports for **Roblox (Luau)**, **Godot 4**, **CSS**, and **JSON**.
 
 ## Features
 
-- **Intelligent Shelf Bin-Packing:** Height-Descending shelf packing dynamically fits frames of differing sizes into the tightest possible space.
-- **Alpha Trim (`--trim` / `-t`):** Strips empty transparent margins while preserving original frame dimensions and offsets.
-- **Roblox Mode (`--roblox`):** Enforces Roblox's 1024x1024 max texture size, auto-splits animations across multiple sheets if needed, and generates a plug-and-play `SpriteAnimator.luau` ModuleScript.
-- **Natural Alphanumeric Sorting:** Sorts `frame2.png` before `frame10.png` without requiring zero-padded filenames.
-- **Edge Extrusion (`--extrude` / `-e`):** Clones border pixels outward to prevent texture bleeding and seam lines in 3D/Roblox engines.
-- **Resize & Padding Controls:** Supports on-the-fly rescaling (`--resize WxH`) and custom inter-sprite padding.
+- **GIF & Animated WebP Input:** Pass a `.gif` or animated `.webp` directly to extract frames, preserve per-frame timing, and pack them automatically.
+- **Roblox Mode (`--roblox`):** Enforces Roblox's `1024x1024` max texture size, auto-splits large animations across multiple sheets, and generates a strict-typed `SpriteAnimator.luau` ModuleScript with native frame timing.
+- **Frame Deduplication (`--dedupe` / `-d`):** Hashes each frame so identical frames are drawn only once on the texture while keeping the full playback sequence intact.
+- **Shelf Bin-Packing & Grid Mode:** Packs differently sized frames tightly using a height-descending shelf algorithm, or falls back to uniform grids (`--grid` / `--columns`).
+- **Alpha Trim (`--trim` / `-t`):** Strips empty transparent margins while preserving original frame sizes and offsets.
+- **Edge Extrusion (`--extrude` / `-e`):** Clones border pixels outward to prevent bilinear filtering seams in 3D and Roblox engines.
+- **Multi-Engine Exports (`--format`):** Export metadata for `json`, `roblox` (`.luau`), `godot` (`.tres` `SpriteFrames`), `css` (`.css`), or `all`.
+- **Sheet Unpacker (`--unpack`):** Slice an existing uniform sprite sheet back into individual PNG files.
 
 ## Installation
 
-Make sure Python 3.8+ is installed, then install the dependency:
+Install directly as a CLI tool (requires Python 3.9+):
+
+```bash
+git clone [https://github.com/qowlow/spritesheet-packer.git](https://github.com/qowlow/spritesheet-packer.git)
+cd spritesheet-packer
+pip install .
+```
+
+Or run the script directly after installing Pillow:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-## Usage
+## Usage Examples
 
+**Convert an animated GIF into a Roblox 1024x1024 sprite sheet + Luau animator:**
 ```bash
-python spritesheet_packer.py <input_folder> -o sheet.png -m sheet.json [options]
+spritesheet-packer animation.gif -o sheet.png -m sheet.json --roblox --trim --dedupe
 ```
 
-### Examples
-
-**Standard shelf packing with alpha trim and padding:**
+**Pack a folder of UI icons with shelf packing, resizing, and anti-bleed extrusion:**
 ```bash
-python spritesheet_packer.py ./frames -o spritesheet.png -m spritesheet.json --trim --padding 4
+spritesheet-packer ./frames -o icons.png -m icons.json --trim --resize 256x256 --extrude 1
 ```
 
-**Roblox mode (1024x1024 cap, multi-sheet split, generates `SpriteAnimator.luau`):**
+**Export for all supported engines (JSON, Roblox Luau, Godot 4 `.tres`, and CSS):**
 ```bash
-python spritesheet_packer.py ./frames -o spritesheet.png -m spritesheet.json --roblox --trim
+spritesheet-packer ./frames -o atlas.png -m atlas.json --trim --dedupe --format all
 ```
 
-**Uniform grid mode:**
+**Unpack an existing grid sprite sheet into trimmed PNG frames:**
 ```bash
-python spritesheet_packer.py ./frames -o spritesheet.png -m spritesheet.json --grid --columns 8
+spritesheet-packer sheet.png --unpack --cell-size 128x128 --trim --skip-empty -o ./sliced
 ```
 
-**Resizing and edge extrusion:**
-```bash
-python spritesheet_packer.py ./frames -o spritesheet.png -m spritesheet.json --resize 128x128 --extrude 1
-```
+*(If running without `pip install .`, replace `spritesheet-packer` with `python spritesheet_packer.py`.)*
 
 ## CLI Options
 
-| Argument | Default | Description |
+| Option | Default | Description |
 | :--- | :--- | :--- |
-| `input_dir` | *Required* | Folder containing source image files. |
-| `-o`, `--output` | `spritesheet.png` | Output path for the packed image. |
-| `-m`, `--metadata` | `spritesheet.json` | Output path for the JSON frame manifest. |
-| `-t`, `--trim` | `False` | Strip transparent margins while preserving pivot offsets. |
-| `-p`, `--padding` | `2` | Pixels of padding between sprites. |
-| `-e`, `--extrude` | `0` | Duplicate border pixels by N px to eliminate 3D seams. |
-| `-c`, `--columns` | `0` | Force a uniform grid with N columns. |
-| `--grid` | `False` | Force uniform grid layout instead of shelf packing. |
-| `--resize` | `None` | Pre-resize images to `WxH` (e.g., `128x128`). |
-| `--roblox` | `False` | Enforce 1024px limit, auto-split sheets, and export `.luau`. |
-| `--max-size` | `2048` | Maximum canvas width/height. |
+| `input_path` | *Required* | Folder of images, animated `.gif`/`.webp`, or sprite sheet (with `--unpack`). |
+| `-o`, `--output` | `spritesheet.png` | Output image path (or output folder when using `--unpack`). |
+| `-m`, `--metadata` | `spritesheet.json` | Output JSON path (also sets base filename for `.luau`/`.tres`/`.css`). |
+| `-t`, `--trim` | `False` | Trim transparent margins while preserving original dimensions and offsets. |
+| `-d`, `--dedupe` | `False` | Deduplicate identical frames on the packed texture. |
+| `-p`, `--padding` | `2` | Pixels of padding between packed frames. |
+| `-e`, `--extrude` | `0` | Duplicate border pixels by N px to prevent texture seams. |
+| `-c`, `--columns` | `0` | Fixed grid column count (or columns when using `--unpack`). |
+| `--rows` | `0` | Row count when using `--unpack`. |
+| `--grid` | `False` | Force uniform grid packing instead of shelf bin-packing. |
+| `--resize` | `None` | Resize frames to `WxH` (e.g. `256x256`) before packing. |
+| `--max-size` | `2048` | Max canvas width/height (forced to `1024` with `--roblox`). |
+| `--roblox` | `False` | Enforce `1024x1024` cap, multi-sheet split, and export `.luau`. |
+| `--format` | `json` | Metadata export format(s): `json`, `roblox`, `godot`, `css`, or `all`. |
+| `--unpack` | `False` | Slice a uniform grid sprite sheet back into individual PNG files. |
+| `--cell-size` | `None` | Cell dimensions `WxH` for `--unpack`. |
+| `--skip-empty` | `False` | Skip fully transparent cells when using `--unpack`. |
 
-## Generated Outputs
+## Using the Generated Roblox Luau Module
 
-### JSON Manifest (`spritesheet.json`)
-```json
-{
-  "meta": {
-    "app": "spritesheet-packer",
-    "version": "1.1.0",
-    "sheets": ["spritesheet.png"],
-    "trim_enabled": true,
-    "extrude_padding": 0,
-    "padding": 2
-  },
-  "frames": {
-    "walk_01": {
-      "sheet": 0,
-      "frame": {"x": 2, "y": 2, "w": 48, "h": 62},
-      "spriteSourceSize": {"x": 8, "y": 2, "w": 48, "h": 62},
-      "sourceSize": {"w": 64, "h": 64}
-    }
-  }
-}
-```
+Upload the generated PNG sheet(s) to Roblox, paste the `rbxassetid://...` IDs into `SpriteAnimator.Sheets`, and run:
 
-### Roblox Luau Module (`SpriteAnimator.luau`)
 ```luau
 local SpriteAnimator = require(path.to.SpriteAnimator)
 
-local animator = SpriteAnimator.new(script.Parent.ImageLabel, {"walk_01", "walk_02", "walk_03"}, {
-    FPS = 12,
-    Loop = true
+-- Plays all frames in order using native GIF timing (or pass FPS = 24 to override)
+local animator = SpriteAnimator.new(script.Parent.ImageLabel, nil, {
+    Loop = true,
 })
 
 animator:Play()
 ```
 
+## Running Tests
+
+```bash
+pip install -e ".[dev]"
+pytest -v
+```
+
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
+MIT License — see [LICENSE](LICENSE) for details.
