@@ -149,3 +149,78 @@ def test_unpack_sheet(tmp_path: Path):
     assert len(files) == 1
     with Image.open(files[0]) as unpacked:
         assert unpacked.size == (24, 24)
+
+
+def test_power_of_two_and_max_frame_preserves_aspect_ratio(tmp_path: Path):
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    Image.new("RGBA", (400, 200), (255, 100, 50, 255)).save(frames_dir / "wide_logo.png")
+
+    out_img = tmp_path / "logo_sheet.png"
+    out_meta = tmp_path / "logo_sheet.json"
+    code = sp.main([
+        str(frames_dir),
+        "-o", str(out_img),
+        "-m", str(out_meta),
+        "--max-frame", "100x100",
+        "--pot",
+    ])
+
+    assert code == 0
+    meta = json.loads(out_meta.read_text(encoding="utf-8"))
+    frame = meta["frames"]["wide_logo"]["frame"]
+    assert (frame["w"], frame["h"]) == (100, 50)
+    with Image.open(out_img) as packed:
+        assert packed.size == (128, 64)
+
+
+def test_preview_html_and_debug_boxes(tmp_path: Path):
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    _make_sprite(size=(48, 48), color=(255, 0, 0, 255)).save(frames_dir / "f1.png")
+    _make_sprite(size=(48, 48), color=(0, 255, 0, 255)).save(frames_dir / "f2.png")
+
+    out_img = tmp_path / "hero.png"
+    out_meta = tmp_path / "hero.json"
+    code = sp.main([
+        str(frames_dir),
+        "-o", str(out_img),
+        "-m", str(out_meta),
+        "--preview",
+        "--debug-boxes",
+    ])
+
+    assert code == 0
+    preview_html = tmp_path / "hero_preview.html"
+    debug_png = tmp_path / "hero_debug.png"
+    assert preview_html.exists()
+    assert debug_png.exists()
+    assert "hero.png" in preview_html.read_text(encoding="utf-8")
+    with Image.open(out_img) as main_img, Image.open(debug_png) as dbg_img:
+        assert main_img.size == dbg_img.size
+
+
+def test_json_config_file_loading(tmp_path: Path):
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    _make_sprite(size=(64, 64), box=(8, 8, 55, 55)).save(frames_dir / "a.png")
+
+    out_img = tmp_path / "cfg_sheet.png"
+    out_meta = tmp_path / "cfg_sheet.json"
+    cfg_path = tmp_path / "packer.json"
+    cfg_path.write_text(json.dumps({
+        "input-path": str(frames_dir),
+        "output": str(out_img),
+        "metadata": str(out_meta),
+        "trim": True,
+        "pot": True,
+        "format": ["json", "css"],
+    }), encoding="utf-8")
+
+    code = sp.main(["--config", str(cfg_path)])
+
+    assert code == 0
+    assert out_img.exists()
+    assert (tmp_path / "cfg_sheet.css").exists()
+    with Image.open(out_img) as packed:
+        assert packed.size == (64, 64)
