@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spritesheet-packer"
-version = "1.2.0"
-description = "Sprite sheet packer and unpacker with GIF/WebP support, deduplication, shelf bin-packing, and Roblox Luau/Godot/CSS exports."
+version = "1.3.0"
+description = "Sprite sheet packer and unpacker with GIF/WebP support, deduplication, power-of-two sizing, HTML5 preview, and Roblox Luau/Godot/CSS exports."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
