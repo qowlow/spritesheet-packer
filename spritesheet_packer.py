@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
 spritesheet_packer.py - Production-grade sprite sheet packer and unpacker with
-animated GIF/WebP support, frame deduplication, alpha trimming, shelf bin-packing,
-and multi-engine exports (Roblox Luau, Godot 4, CSS, JSON).
+animated GIF/WebP support, frame deduplication, alpha trimming, proportional
+auto-fit scaling, power-of-two sizing, interactive HTML5 preview, debug overlays,
+config files, and multi-engine exports (Roblox Luau, Godot 4, CSS, JSON).
 """
 
 import argparse
@@ -12,10 +13,15 @@ import math
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
-from PIL import Image
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from PIL import Image, ImageDraw
 
-VERSION = "1.2.0"
+try:
+    import tomllib  # Python 3.11+
+except ImportError:
+    tomllib = None
+
+VERSION = "1.3.0"
 IMAGE_EXTENSIONS = {".png", ".webp", ".jpg", ".jpeg"}
 ANIMATED_EXTENSIONS = {".gif", ".webp"}
 
@@ -33,6 +39,13 @@ def sanitize_css_name(name: str, fallback: str) -> str:
     return cleaned
 
 
+def next_power_of_two(value: int) -> int:
+    """Return the smallest power of two greater than or equal to value."""
+    if value <= 1:
+        return 1
+    return 1 << (value - 1).bit_length()
+
+
 def parse_dimensions(value: str, flag_name: str) -> Tuple[int, int]:
     """Parse a WxH string like '128x128' into a (width, height) tuple."""
     match = re.match(r"^(\d+)x(\d+)$", value.strip().lower())
@@ -42,6 +55,37 @@ def parse_dimensions(value: str, flag_name: str) -> Tuple[int, int]:
     if width <= 0 or height <= 0:
         raise ValueError(f"{flag_name} dimensions must be positive integers.")
     return width, height
+
+
+def load_config_file(config_path: Path) -> Dict[str, Any]:
+    """Load CLI defaults from a .json or .toml config file."""
+    if not config_path.is_file():
+        raise FileNotFoundError(f"Config file '{config_path}' does not exist.")
+
+    suffix = config_path.suffix.lower()
+    raw_text = config_path.read_text(encoding="utf-8")
+
+    if suffix == ".json":
+        data = json.loads(raw_text)
+    elif suffix == ".toml":
+        if tomllib is None:
+            raise RuntimeError(
+                "TOML config files require Python 3.11+. Use a .json config file on Python 3.10."
+            )
+        data = tomllib.loads(raw_text)
+    else:
+        raise ValueError(f"Unsupported config format '{suffix}'. Use .json or .toml.")
+
+    if not isinstance(data, dict):
+        raise ValueError("Config file root must be a key-value object/table.")
+
+    normalized: Dict[str, Any] = {}
+    for key, val in data.items():
+        norm_key = str(key).replace("-", "_")
+        if norm_key == "format" and isinstance(val, str):
+            val = [val]
+        normalized[norm_key] = val
+    return normalized
 
 
 def trim_transparent_borders(img: Image.Image) -> Tuple[Image.Image, Tuple[int, int, int, int]]:
@@ -281,6 +325,29 @@ def pack_grid(
     return placed, sheet_w, sheet_h
 
 
+def draw_debug_overlay(canvas: Image.Image, placed_sprites: List[Dict]) -> Image.Image:
+    """Draw colored bounding boxes and frame labels onto a copy of a packed sheet."""
+    debug_img = canvas.copy()
+    draw = ImageDraw.Draw(debug_img)
+    palette = [
+        (0, 229, 255, 255),
+        (255, 64, 129, 255),
+        (118, 255, 3, 255),
+        (255, 196, 0, 255),
+    ]
+
+    for idx, p in enumerate(placed_sprites):
+        color = palette[idx % len(palette)]
+        x0, y0 = p["x"], p["y"]
+        x1, y1 = x0 + p["w"] - 1, y0 + p["h"] - 1
+        draw.rectangle((x0, y0, x1, y1), outline=color, width=1)
+        label = p["name"][:18]
+        draw.rectangle((x0, y0, min(x1, x0 + len(label) * 6 + 4), min(y1, y0 + 12)), fill=(0, 0, 0, 180))
+        draw.text((x0 + 2, y0 + 1), label, fill=color)
+
+    return debug_img
+
+
 def generate_luau_module(sheet_files: List[str], resolved_frames: List[Dict]) -> str:
     """Generate a strict-typed Roblox Luau SpriteAnimator ModuleScript."""
     lua_sheets = ",\n\t".join(
@@ -518,6 +585,154 @@ def generate_godot_tres(sheet_files: List[str], resolved_frames: List[Dict]) -> 
     return "\n".join(lines)
 
 
+def generate_preview_html(sheet_files: List[str], resolved_frames: List[Dict], title: str) -> str:
+    """Generate a self-contained HTML5 canvas preview player for the packed sprite sheet."""
+    payload = {
+        "sheets": sheet_files,
+        "frames": [
+            {
+                "name": f["name"],
+                "sheet": f["sheet_idx"],
+                "x": f["x"],
+                "y": f["y"],
+                "w": f["w"],
+                "h": f["h"],
+                "orig_w": f["orig_w"],
+                "orig_h": f["orig_h"],
+                "off_x": f["offset_x"],
+                "off_y": f["offset_y"],
+                "duration_ms": f["duration_ms"],
+            }
+            for f in resolved_frames
+        ],
+    }
+    safe_json = json.dumps(payload).replace("</", "<\\/")
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>{title} - Sprite Sheet Preview</title>
+<style>
+  :root {{ color-scheme: dark; }}
+  body {{ font-family: system-ui, sans-serif; margin: 0; padding: 24px; background: #111418; color: #e6edf3; display: flex; flex-direction: column; align-items: center; gap: 16px; }}
+  h1 {{ margin: 0; font-size: 1.2rem; font-weight: 600; }}
+  .stage {{ padding: 16px; border-radius: 10px; border: 1px solid #2d333b; display: flex; align-items: center; justify-content: center; min-width: 240px; min-height: 240px; }}
+  .bg-checker {{ background-image: linear-gradient(45deg, #2b3036 25%, transparent 25%), linear-gradient(-45deg, #2b3036 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #2b3036 75%), linear-gradient(-45deg, transparent 75%, #2b3036 75%); background-size: 20px 20px; background-position: 0 0, 0 10px, 10px -10px, -10px 0; background-color: #1c2128; }}
+  .bg-dark {{ background: #0d1117; }}
+  .bg-light {{ background: #f3f4f6; }}
+  canvas {{ image-rendering: pixelated; max-width: 90vw; max-height: 60vh; }}
+  .controls {{ display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; background: #161b22; padding: 12px 16px; border-radius: 8px; border: 1px solid #30363d; }}
+  button, select {{ background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 6px 12px; cursor: pointer; }}
+  button:hover {{ background: #30363d; }}
+  label {{ font-size: 0.88rem; display: flex; align-items: center; gap: 6px; }}
+  .info {{ font-family: ui-monospace, monospace; font-size: 0.85rem; color: #8b949e; }}
+</style>
+</head>
+<body>
+  <h1>{title} — Sprite Sheet Preview (v{VERSION})</h1>
+  <div id="stage" class="stage bg-checker">
+    <canvas id="canvas"></canvas>
+  </div>
+  <div class="controls">
+    <button id="toggleBtn">Pause</button>
+    <button id="prevBtn">Prev</button>
+    <button id="nextBtn">Next</button>
+    <label>Frame <input id="scrubber" type="range" min="0" value="0" /></label>
+    <label>FPS <input id="fpsInput" type="range" min="1" max="60" value="12" /><span id="fpsVal">12</span></label>
+    <label>Zoom <input id="zoomInput" type="range" min="1" max="6" value="1" /><span id="zoomVal">1x</span></label>
+    <select id="bgSelect">
+      <option value="bg-checker">Checkerboard</option>
+      <option value="bg-dark">Dark</option>
+      <option value="bg-light">Light</option>
+    </select>
+  </div>
+  <div id="info" class="info">Loading sheets...</div>
+<script>
+  const DATA = {safe_json};
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const info = document.getElementById('info');
+  const scrubber = document.getElementById('scrubber');
+  const fpsInput = document.getElementById('fpsInput');
+  const fpsVal = document.getElementById('fpsVal');
+  const zoomInput = document.getElementById('zoomInput');
+  const zoomVal = document.getElementById('zoomVal');
+  const toggleBtn = document.getElementById('toggleBtn');
+  const stage = document.getElementById('stage');
+
+  const maxW = Math.max(...DATA.frames.map(f => f.orig_w), 1);
+  const maxH = Math.max(...DATA.frames.map(f => f.orig_h), 1);
+  let zoom = 1;
+  let idx = 0;
+  let playing = true;
+  let lastTs = 0;
+  let acc = 0;
+
+  scrubber.max = Math.max(DATA.frames.length - 1, 0);
+
+  function resizeCanvas() {{
+    canvas.width = maxW * zoom;
+    canvas.height = maxH * zoom;
+    ctx.imageSmoothingEnabled = false;
+  }}
+
+  const images = DATA.sheets.map(src => {{
+    const img = new Image();
+    img.src = src;
+    return img;
+  }});
+
+  function renderFrame() {{
+    const f = DATA.frames[idx];
+    const sheetImg = images[f.sheet];
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (sheetImg && sheetImg.complete && sheetImg.naturalWidth > 0) {{
+      const dx = Math.floor((maxW - f.orig_w) / 2 + f.off_x) * zoom;
+      const dy = Math.floor((maxH - f.orig_h) / 2 + f.off_y) * zoom;
+      ctx.drawImage(sheetImg, f.x, f.y, f.w, f.h, dx, dy, f.w * zoom, f.h * zoom);
+    }}
+    scrubber.value = idx;
+    info.textContent = `Frame ${{idx + 1}}/${{DATA.frames.length}} | ${{f.name}} | sheet ${{f.sheet + 1}} (${{f.x}}, ${{f.y}}, ${{f.w}}x${{f.h}}) | orig ${{f.orig_w}}x${{f.orig_h}}`;
+  }}
+
+  function loop(ts) {{
+    if (!lastTs) lastTs = ts;
+    const dt = ts - lastTs;
+    lastTs = ts;
+    if (playing && DATA.frames.length > 1) {{
+      acc += dt;
+      const f = DATA.frames[idx];
+      const stepMs = 1000 / Number(fpsInput.value);
+      if (acc >= stepMs) {{
+        acc %= stepMs;
+        idx = (idx + 1) % DATA.frames.length;
+        renderFrame();
+      }}
+    }}
+    requestAnimationFrame(loop);
+  }}
+
+  toggleBtn.onclick = () => {{ playing = !playing; toggleBtn.textContent = playing ? 'Pause' : 'Play'; }};
+  document.getElementById('prevBtn').onclick = () => {{ idx = (idx - 1 + DATA.frames.length) % DATA.frames.length; renderFrame(); }};
+  document.getElementById('nextBtn').onclick = () => {{ idx = (idx + 1) % DATA.frames.length; renderFrame(); }};
+  scrubber.oninput = (e) => {{ idx = Number(e.target.value); renderFrame(); }};
+  fpsInput.oninput = (e) => {{ fpsVal.textContent = e.target.value; }};
+  zoomInput.oninput = (e) => {{ zoom = Number(e.target.value); zoomVal.textContent = zoom + 'x'; resizeCanvas(); renderFrame(); }};
+  document.getElementById('bgSelect').onchange = (e) => {{ stage.className = 'stage ' + e.target.value; }};
+
+  Promise.all(images.map(img => new Promise(res => {{ img.onload = res; img.onerror = res; }}))).then(() => {{
+    resizeCanvas();
+    renderFrame();
+    requestAnimationFrame(loop);
+  }});
+</script>
+</body>
+</html>
+"""
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="spritesheet-packer",
@@ -526,8 +741,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "input_path",
+        nargs="?",
+        default=None,
         type=str,
         help="Input folder of images, animated GIF/WEBP file, or sprite sheet (with --unpack).",
+    )
+    parser.add_argument(
+        "--config",
+        type=str,
+        default=None,
+        help="Path to a .json or .toml config file providing default CLI options.",
     )
     parser.add_argument(
         "-o", "--output",
@@ -548,8 +771,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-c", "--columns", type=int, default=0, help="Force fixed grid column count (or unpack columns).")
     parser.add_argument("--rows", type=int, default=0, help="Row count when using --unpack.")
     parser.add_argument("--grid", action="store_true", help="Force uniform grid packing instead of shelf bin-packing.")
-    parser.add_argument("--resize", type=str, help="Resize frames to WxH (e.g. 128x128) before packing.")
+    parser.add_argument("--resize", type=str, help="Stretch/resize every frame to exact WxH (e.g. 128x128).")
+    parser.add_argument(
+        "--max-frame",
+        type=str,
+        help="Proportionally downscale frames exceeding WxH (e.g. 256x256) without distorting aspect ratio.",
+    )
     parser.add_argument("--max-size", type=int, default=2048, help="Max sheet width/height (1024 when --roblox is set).")
+    parser.add_argument(
+        "--pot",
+        "--power-of-two",
+        dest="pot",
+        action="store_true",
+        help="Pad output sheet width and height up to GPU-friendly power-of-two dimensions.",
+    )
     parser.add_argument(
         "--roblox",
         action="store_true",
@@ -562,6 +797,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=["json"],
         help="Metadata export format(s): json, roblox, godot, css, or all.",
     )
+    parser.add_argument("--preview", action="store_true", help="Generate an interactive HTML5 animation preview page.")
+    parser.add_argument("--debug-boxes", action="store_true", help="Save an extra debug PNG with bounding boxes and labels.")
     parser.add_argument("--unpack", action="store_true", help="Slice an existing grid sprite sheet into individual PNGs.")
     parser.add_argument("--cell-size", type=str, help="Cell size WxH (e.g. 128x128) for --unpack.")
     parser.add_argument("--skip-empty", action="store_true", help="Skip completely transparent cells during --unpack.")
@@ -571,7 +808,25 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
+    pre_args, _ = parser.parse_known_args(argv)
+
+    if pre_args.config:
+        try:
+            config_defaults = load_config_file(Path(pre_args.config))
+            valid_dests = {action.dest for action in parser._actions}
+            unknown = sorted(set(config_defaults.keys()) - valid_dests)
+            if unknown:
+                raise ValueError(f"Unknown option(s) in config file: {', '.join(unknown)}")
+            parser.set_defaults(**config_defaults)
+        except Exception as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+
     args = parser.parse_args(argv)
+
+    if not args.input_path:
+        print("Error: input_path is required (pass it on the command line or via --config).", file=sys.stderr)
+        return 1
 
     input_path = Path(args.input_path)
 
@@ -606,12 +861,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     target_max_size = 1024 if args.roblox else args.max_size
 
     target_size = None
-    if args.resize:
-        try:
+    max_frame_size = None
+    try:
+        if args.resize:
             target_size = parse_dimensions(args.resize, "--resize")
-        except ValueError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 1
+        if args.max_frame:
+            max_frame_size = parse_dimensions(args.max_frame, "--max-frame")
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     try:
         raw_frames = load_frames_from_source(input_path)
@@ -634,6 +892,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         img = item["img"]
         if target_size:
             img = img.resize(target_size, Image.Resampling.LANCZOS)
+        elif max_frame_size:
+            img = img.copy()
+            img.thumbnail(max_frame_size, Image.Resampling.LANCZOS)
 
         orig_w, orig_h = img.size
         total_raw_area += orig_w * orig_h
@@ -683,11 +944,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     sprites_to_pack = list(unique_sprites.values())
     if args.dedupe:
         removed = len(frame_records) - len(sprites_to_pack)
-        print(f"Deduplication active: {len(frame_records)} frame(s) -> {len(sprites_to_pack)} unique ({removed} duplicates skipped)")
+        print(
+            f"Deduplication active: {len(frame_records)} frame(s) -> "
+            f"{len(sprites_to_pack)} unique ({removed} duplicates skipped)"
+        )
 
     sheets: List[Tuple[List[Dict], int, int]] = []
     if args.columns > 0 or args.grid:
         placed, sw, sh = pack_grid(sprites_to_pack, args.columns, args.padding, args.extrude)
+        if args.pot:
+            sw, sh = next_power_of_two(sw), next_power_of_two(sh)
         for p in placed:
             p["sheet_idx"] = 0
         sheets.append((placed, sw, sh))
@@ -705,10 +971,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 biggest = max(remaining, key=lambda s: max(s["w"], s["h"]))
                 print(
                     f"Error: Frame '{biggest['name']}' ({biggest['w']}x{biggest['h']} with extrusion/padding) "
-                    f"exceeds max texture limit of {target_max_size}px.",
+                    f"exceeds max texture limit of {target_max_size}px. Try --max-frame 256x256.",
                     file=sys.stderr,
                 )
                 return 1
+            if args.pot:
+                sw, sh = next_power_of_two(sw), next_power_of_two(sh)
             for p in placed:
                 p["sheet_idx"] = len(sheets)
             sheets.append((placed, sw, sh))
@@ -747,7 +1015,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         canvas.save(sheet_img_path)
         print(f"Saved sheet {idx + 1}/{len(sheets)}: {sheet_img_path} ({sw}x{sh} px)")
 
-    # Resolve all frames back in original chronological/natural order
+        if args.debug_boxes:
+            debug_path = sheet_img_path.parent / f"{sheet_img_path.stem}_debug{sheet_img_path.suffix}"
+            draw_debug_overlay(canvas, placed_sprites).save(debug_path)
+            print(f"Saved debug overlay: {debug_path}")
+
     resolved_frames: List[Dict] = []
     for rec in frame_records:
         placed_info = placed_by_key[rec["key"]]
@@ -771,6 +1043,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "app": "spritesheet-packer",
                 "version": VERSION,
                 "sheets": sheet_files,
+                "power_of_two": args.pot,
                 "trim_enabled": args.trim,
                 "dedupe_enabled": args.dedupe,
                 "unique_frames": len(sprites_to_pack),
@@ -812,6 +1085,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         tres_path = meta_base.with_suffix(".tres")
         tres_path.write_text(generate_godot_tres(sheet_files, resolved_frames), encoding="utf-8")
         print(f"Saved Godot 4 SpriteFrames: {tres_path}")
+
+    if args.preview:
+        preview_path = out_base.parent / f"{out_base.stem}_preview.html"
+        preview_path.write_text(
+            generate_preview_html(sheet_files, resolved_frames, out_base.stem),
+            encoding="utf-8",
+        )
+        print(f"Saved HTML5 preview: {preview_path}")
 
     return 0
 
